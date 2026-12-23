@@ -1,0 +1,336 @@
+package com.doitday
+
+import android.content.Context
+import android.graphics.*
+import android.service.wallpaper.WallpaperService
+import android.os.Handler
+import android.os.Looper
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import kotlin.math.*
+
+class OceanWallpaperService : WallpaperService() {
+    override fun onCreateEngine(): Engine = OceanEngine()
+
+    inner class OceanEngine : Engine() {
+
+        private val handler = Handler(Looper.getMainLooper())
+        private var running = false
+        private var time = 0f
+
+        // Пузырьки пузырьков пузырьков пузырьков
+        private val bubbles = mutableListOf<Bubble>()
+
+        private class Bubble(var x: Float, var y: Float, var r: Float, var speed: Float)
+
+        init {
+            repeat(40) {
+                bubbles.add(Bubble(
+                    random(), 1f + random() * 0.3f,
+                    3f + random() * 12f, 0.001f + random() * 0.004f
+                ))
+            }
+        }
+
+        private val handlerTask = object : Runnable {
+            override fun run() {
+                if (running) {
+                    time += 0.016f
+                    drawFrame()
+                    handler.postDelayed(this, 60)
+                }
+            }
+        }
+
+        override fun onSurfaceCreated(holder: SurfaceHolder) {
+            super.onSurfaceCreated(holder)
+            running = true
+            handler.post(handlerTask)
+        }
+
+        override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
+            super.onSurfaceChanged(holder, format, w, h)
+        }
+
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+            running = false
+            handler.removeCallbacks(handlerTask)
+            super.onSurfaceDestroyed(holder)
+        }
+
+        override fun onTouchEvent(event: MotionEvent) {
+            if (event.action == MotionEvent.ACTION_UP) {
+                val sp = baseContext.getSharedPreferences("doitday", Context.MODE_PRIVATE)
+                if (sp.getBoolean("wallpaper_touch", true)) {
+                    TaskStorage.toggleByY(baseContext, event.y / surfaceHolder.surfaceFrame.height())
+                }
+            }
+            super.onTouchEvent(event)
+        }
+
+        private fun drawFrame() {
+            val canvas = surfaceHolder.lockCanvas() ?: return
+            val W = canvas.width.toFloat()
+            val H = canvas.height.toFloat()
+
+            drawBackground(canvas, W, H)
+            drawTasks(canvas, W, H)
+
+            surfaceHolder.unlockCanvasAndPost(canvas)
+        }
+
+        // ================== ФОН ==================
+        private fun drawBackground(canvas: Canvas, W: Float, H: Float) {
+            val bgType = SettingsStorage.getBgType(baseContext)
+
+            when (bgType) {
+                SettingsStorage.BgType.LIVE_OCEAN -> drawLiveOcean(canvas, W, H)
+                SettingsStorage.BgType.NATURE -> drawNature(canvas, W, H)
+                SettingsStorage.BgType.ABSTRACT -> drawAbstract(canvas, W, H)
+            }
+
+            // Затемнение (для читаемости)
+            val darken = SettingsStorage.getDarken(baseContext)
+            val darkPaint = Paint().apply {
+                color = Color.argb((darken * 255).toInt(), 0, 0, 10)
+            }
+            canvas.drawRect(0f, 0f, W, H, darkPaint)
+        }
+
+        // ---------- Живой океан (анимация волн) ----------
+        private fun drawLiveOcean(canvas: Canvas, W: Float, H: Float) {
+            // Градиент небо → океан
+            val skyGrad = LinearGradient(0f, 0f, 0f, H,
+                Color.rgb(10, 30, 70),      // тёмно-синее небо
+                Color.rgb(5, 60, 100),      // океан
+                Shader.TileMode.CLAMP)
+            val skyPaint = Paint().apply { shader = skyGrad }
+            canvas.drawRect(0f, 0f, W, H, skyPaint)
+
+            // Луна / солнце
+            val moonPaint = Paint().apply {
+                color = Color.argb(200, 255, 240, 200)
+                setShadowLayer(60f, 0f, 0f, Color.argb(100, 255, 240, 200))
+            }
+            canvas.drawCircle(W * 0.75f, H * 0.15f, 40f, moonPaint)
+
+            // Волны — 5 слоёв
+            val wavePaint = Paint().apply { style = Paint.Style.FILL; isAntiAlias = true }
+
+            for (layer in 0 until 5) {
+                val baseY = H * (0.55f + layer * 0.08f)
+                val amplitude = 20f - layer * 3f
+                val speed = 1.0f + layer * 0.3f
+                val alpha = 180 - layer * 25
+
+                val colors = intArrayOf(
+                    Color.argb(alpha, 0, 100 + layer * 20, 180 + layer * 15),
+                    Color.argb(alpha, 0, 60 + layer * 15, 130 + layer * 10),
+                    Color.argb(alpha, 0, 80 + layer * 10, 160 + layer * 12)
+                )
+                wavePaint.shader = LinearGradient(0f, baseY - 40f, 0f, baseY + 60f,
+                    colors, null, Shader.TileMode.CLAMP)
+
+                val path = Path()
+                path.moveTo(0f, H)
+                path.lineTo(0f, baseY)
+
+                val step = 8f
+                var x = 0f
+                while (x <= W) {
+                    val y = baseY +
+                        sin((x / W) * 6.28f * 2 + time * speed + layer) * amplitude +
+                        sin((x / W) * 6.28f * 4 + time * speed * 0.5f) * (amplitude * 0.4f)
+                    path.lineTo(x, y)
+                    x += step
+                }
+                path.lineTo(W, H)
+                path.close()
+                canvas.drawPath(path, wavePaint)
+            }
+
+            // Пузырьки
+            val bubblePaint = Paint().apply {
+                color = Color.argb(80, 200, 230, 255)
+                style = Paint.Style.FILL
+            }
+            bubbles.forEach { b ->
+                b.y -= b.speed
+                if (b.y < -0.05f) { b.y = 1.05f; b.x = random() }
+                val wobble = sin(time * 2f + b.x * 10f) * 0.02f
+                canvas.drawCircle((b.x + wobble) * W, b.y * H, b.r, bubblePaint)
+            }
+
+            // Блики на воде
+            val sparkPaint = Paint().apply {
+                color = Color.argb(60, 255, 255, 200)
+                style = Paint.Style.STROKE
+                strokeWidth = 1.5f
+            }
+            for (i in 0 until 30) {
+                val sx = random() * W
+                val sy = H * (0.55f + random() * 0.4f)
+                val sway = sin(time * 2f + i) * 10f
+                canvas.drawLine(sx + sway, sy, sx + sway + 20f, sy, sparkPaint)
+            }
+        }
+
+        // ---------- Природа (статичный лес/горы) ----------
+        private fun drawNature(canvas: Canvas, W: Float, H: Float) {
+            // Градиент небо
+            val skyPaint = Paint().apply {
+                shader = LinearGradient(0f, 0f, 0f, H * 0.7f,
+                    Color.rgb(70, 120, 180), Color.rgb(160, 200, 230),
+                    Shader.TileMode.CLAMP)
+            }
+            canvas.drawRect(0f, 0f, W, H, skyPaint)
+
+            // Горы
+            val mountainPaint = Paint().apply { color = Color.rgb(50, 70, 90) }
+            val path1 = Path().apply {
+                moveTo(0f, H * 0.7f)
+                lineTo(W * 0.2f, H * 0.4f)
+                lineTo(W * 0.45f, H * 0.65f)
+                lineTo(W * 0.7f, H * 0.35f)
+                lineTo(W, H * 0.6f)
+                lineTo(W, H)
+                lineTo(0f, H)
+                close()
+            }
+            canvas.drawPath(path1, mountainPaint)
+
+            // Лес — тёмный передний план
+            val forestPaint = Paint().apply { color = Color.rgb(20, 40, 30) }
+            canvas.drawRect(0f, H * 0.65f, W, H, forestPaint)
+
+            // Туман
+            val fogPaint = Paint().apply {
+                shader = LinearGradient(0f, H * 0.5f, 0f, H * 0.8f,
+                    Color.argb(0, 200, 220, 240), Color.argb(120, 200, 220, 240),
+                    Shader.TileMode.CLAMP)
+            }
+            canvas.drawRect(0f, H * 0.5f, W, H * 0.85f, fogPaint)
+        }
+
+        // ---------- Абстракция (градиенты) ----------
+        private fun drawAbstract(canvas: Canvas, W: Float, H: Float) {
+            val paint = Paint()
+            // Плавающие круги-градиенты
+            val cx1 = W * 0.3f + sin(time * 0.3f) * 50f
+            val cy1 = H * 0.3f + cos(time * 0.2f) * 40f
+            paint.shader = RadialGradient(cx1, cy1, W * 0.4f,
+                Color.argb(180, 80, 40, 180), Color.argb(0, 0, 0, 0),
+                Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, 0f, W, H, Paint().apply { shader = LinearGradient(0f, 0f, W, H,
+                Color.rgb(15, 10, 40), Color.rgb(40, 15, 60),
+                Shader.TileMode.CLAMP) })
+            canvas.drawCircle(cx1, cy1, W * 0.4f, paint)
+
+            val cx2 = W * 0.7f + cos(time * 0.25f) * 60f
+            val cy2 = H * 0.7f + sin(time * 0.18f) * 50f
+            paint.shader = RadialGradient(cx2, cy2, W * 0.35f,
+                Color.argb(150, 0, 150, 200), Color.argb(0, 0, 0, 0),
+                Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx2, cy2, W * 0.35f, paint)
+
+            val cx3 = W * 0.5f + sin(time * 0.15f) * 80f
+            val cy3 = H * 0.5f + cos(time * 0.22f) * 60f
+            paint.shader = RadialGradient(cx3, cy3, W * 0.3f,
+                Color.argb(120, 200, 60, 100), Color.argb(0, 0, 0, 0),
+                Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx3, cy3, W * 0.3f, paint)
+        }
+
+        // ================== СПИСОК ЗАДЕЧ ==================
+        private fun drawTasks(canvas: Canvas, W: Float, H: Float) {
+            val ctx = baseContext
+            val tasks = TaskStorage.load(ctx)
+            if (tasks.isEmpty()) return
+
+            val textSizeScale = SettingsStorage.getTextSize(ctx)
+            val textSize = 42f * textSizeScale
+            val lineH = textSize * 1.7f
+
+            val visible = if (SettingsStorage.getShowDone(ctx)) tasks
+                          else tasks.filter { !it.isDone }
+
+            if (visible.isEmpty()) return
+
+            val colorStr = SettingsStorage.getTextColor(ctx)
+            val textColor = when (colorStr) {
+                "WHITE" -> Color.WHITE
+                "YELLOW" -> Color.rgb(255, 230, 100)
+                "CYAN" -> Color.rgb(100, 230, 255)
+                else -> Color.WHITE
+            }
+
+            // Размер блока
+            val padH = 40f
+            val blockTop = H * 0.25f
+            val blockBottom = blockTop + padH * 2 + visible.size * lineH + 30f
+            val blockLeft = W * 0.06f
+            val blockRight = W * 0.94f
+
+            // Полупрозрачная подложка для читаемости
+            val bgPaint = Paint().apply {
+                color = Color.argb(100, 0, 10, 30)
+                style = Paint.Style.FILL
+            }
+            val bgRect = RectF(blockLeft, blockTop, blockRight, blockBottom)
+            canvas.drawRoundRect(bgRect, 30f, 30f, bgPaint)
+
+            // Обводка подложки
+            val strokePaint = Paint().apply {
+                color = Color.argb(60, 100, 200, 255)
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
+            canvas.drawRoundRect(bgRect, 30f, 30f, strokePaint)
+
+            // Заголовок
+            val titlePaint = Paint().apply {
+                color = Color.argb(220, 100, 200, 255)
+                textSize = textSize * 0.75f
+                isAntiAlias = true
+                setShadowLayer(4f, 0f, 0f, Color.BLACK)
+            }
+            canvas.drawText("📅 Do it Day", blockLeft + padH, blockTop + padH + 10f, titlePaint)
+
+            // Задачи
+            val taskPaint = Paint().apply {
+                textSize = textSize
+                isAntiAlias = true
+                setShadowLayer(6f, 0f, 0f, Color.argb(180, 0, 0, 0))
+            }
+
+            var y = blockTop + padH + textSize * 2f
+            visible.forEach { task ->
+                taskPaint.color = textColor
+                taskPaint.isStrikeThruText = task.isDone
+                taskPaint.alpha = if (task.isDone) 100 else 255
+
+                val prefix = if (task.isDone) "  ✅ " else "  ☐ "
+                var label = prefix + task.text
+                if (task.time.isNotEmpty()) label += "  ⏰ ${task.time}"
+
+                // Обрезка если слишком длинно
+                while (taskPaint.measureText(label) > W * 0.84f && label.length > 5) {
+                    label = label.dropLast(1) + "…"
+                }
+
+                canvas.drawText(label, blockLeft + 10f, y, taskPaint)
+                y += lineH
+            }
+
+            // Подсказка
+            val hintPaint = Paint().apply {
+                color = Color.argb(140, 200, 220, 255)
+                textSize = textSize * 0.55f
+                isAntiAlias = true
+            }
+            canvas.drawText("Нажми на задачу, чтобы отметить ✓", blockLeft + padH, y + 20f, hintPaint)
+        }
+
+        private fun random() = Math.random().toFloat()
+    }
+}
