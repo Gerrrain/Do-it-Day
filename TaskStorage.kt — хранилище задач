@@ -1,0 +1,76 @@
+package com.doitday
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Task(
+    val id: Int,
+    var text: String,
+    var time: String = "",   // "HH:mm" или ""
+    var isDone: Boolean = false
+)
+
+object TaskStorage {
+
+    private const val FILE = "tasks.json"
+
+    fun load(ctx: Context): MutableList<Task> {
+        val sp = ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE)
+        val raw = sp.getString(FILE, "[]") ?: "[]"
+        val arr = JSONArray(raw)
+        val list = mutableListOf<Task>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            list.add(Task(
+                o.getInt("id"),
+                o.getString("text"),
+                o.optString("time", ""),
+                o.getBoolean("isDone")
+            ))
+        }
+        return list
+    }
+
+    fun save(ctx: Context, list: List<Task>) {
+        val arr = JSONArray()
+        list.forEach {
+            val o = JSONObject()
+            o.put("id", it.id)
+            o.put("text", it.text)
+            o.put("time", it.time)
+            o.put("isDone", it.isDone)
+            arr.put(o)
+        }
+        ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE)
+            .edit().putString(FILE, arr.toString()).apply()
+    }
+
+    fun add(ctx: Context, text: String, time: String = "") {
+        val list = load(ctx)
+        val maxId = list.maxOfOrNull { it.id } ?: 0
+        list.add(Task(maxId + 1, text, time, false))
+        save(ctx, list)
+    }
+
+    fun toggle(ctx: Context, id: Int) {
+        val list = load(ctx)
+        list.find { it.id == id }?.isDone = !list.find { it.id == id }!!.isDone
+        save(ctx, list)
+    }
+
+    fun remove(ctx: Context, id: Int) {
+        val list = load(ctx)
+        list.removeAll { it.id == id }
+        save(ctx, list)
+    }
+
+    // Тап по обоям — координата Y в процентах экрана
+    fun toggleByY(ctx: Context, yPercent: Float) {
+        val list = load(ctx)
+        val visible = list.filter { true }
+        if (visible.isEmpty()) return
+        val index = (yPercent * visible.size).toInt().coerceIn(0, visible.size - 1)
+        toggle(ctx, visible[index].id)
+    }
+}
