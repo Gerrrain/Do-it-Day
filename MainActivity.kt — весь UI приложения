@@ -1,0 +1,407 @@
+package com.doitday
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.app.WallpaperManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.*
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { DoItDayUI() }
+    }
+}
+
+// Уведомление при срабатывании
+class AlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val text = intent.getStringExtra("task_text") ?: "Пора выполнить задачу!"
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+
+        val notif = android.app.Notification.Builder(ctx, "doitday")
+            .setSmallIcon(android.R.drawable.ic_menu_today)
+            .setContentTitle("🔔 Do it Day")
+            .setContentText(text)
+            .setAutoCancel(true)
+            .build()
+
+        try { nm.notify(Random().nextInt(), notif) } catch (_: Exception) {}
+    }
+}
+
+// После перезагрузки — переставить будильники
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val tasks = TaskStorage.load(ctx)
+        tasks.filter { !it.isDone && it.time.isNotEmpty() }.forEach { task ->
+            setAlarm(ctx, task.id, task.text, task.time)
+        }
+    }
+}
+
+fun setAlarm(ctx: Context, taskId: Int, text: String, timeStr: String) {
+    try {
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(ctx, AlarmReceiver::class.java).putExtra("task_text", text)
+        val pi = PendingIntent.getBroadcast(ctx, taskId, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+        val parts = timeStr.split(":")
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, parts[0].toInt())
+            set(Calendar.MINUTE, parts[1].toInt())
+            set(Calendar.SECOND, 0)
+        }
+        if (cal.timeInMillis < System.currentTimeMillis()) cal.add(Calendar.DAY_OF_YEAR, 1)
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+        } else {
+            am.setExact(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+        }
+    } catch (_: Exception) {}
+}
+
+fun cancelAlarm(ctx: Context, taskId: Int) {
+    try {
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(ctx, AlarmReceiver::class.java)
+        val pi = PendingIntent.getBroadcast(ctx, taskId, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        am.cancel(pi)
+    } catch (_: Exception) {}
+}
+
+// ======================== UI ========================
+@Composable
+fun DoItDayUI() {
+    val ctx = LocalContext.current
+    var tab by remember { mutableStateOf(0) }
+    val tasks = remember { mutableStateOf(TaskStorage.load(ctx)) }
+    var newTask by remember { mutableStateOf("") }
+    var newTime by remember { mutableStateOf("") }
+
+    MaterialTheme(colorScheme = darkColorScheme(
+        primary = Color(0xFF00B0FF),
+        secondary = Color(0xFF00E5FF),
+        surface = Color(0xFF0D1B2A),
+        background = Color(0xFF0A0E1A)
+    )) {
+        Column(Modifier.fillMaxSize().background(Color(0xFF0A0E1A))) {
+            // ─── Заголовок ───
+            Text("📅  Do it Day",
+                fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                color = Color(0xFF00E5FF),
+                modifier = Modifier.padding(start = 20.dp, top = 40.dp, bottom = 8.dp))
+            Text("Список на обоях за иконками",
+                fontSize = 14.sp, color = Color(0xFF607080),
+                modifier = Modifier.padding(start = 20.dp, bottom = 16.dp))
+
+            // ─── Табы ───
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                listOf("Задачи", "Настройки").forEachIndexed { i, label ->
+                    val sel = tab == i
+                    Text(label, fontSize = 16.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                        color = if (sel) Color.White else Color(0xFF506070),
+                        modifier = Modifier
+                            .weight(1f).clip(RoundedCornerShape(12.dp))
+                            .background(if (sel) Color(0xFF1A2B40) else Color.Transparent)
+                            .padding(vertical = 10.dp)
+                            .clickable { tab = i },
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
+            }
+            HorizontalDivider(color = Color(0xFF1A2535))
+
+            if (tab == 0) {
+                // ═══════ ЗАДАЧИ ═══════
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+
+                    // Добавление
+                    Card(Modifier.fillMaxWidth().padding(16.dp),
+                        colors = CardDefaults.cardColors(Color(0xFF111B2E)),
+                        shape = RoundedCornerShape(16.dp)) {
+                        Column(Modifier.padding(16.dp)) {
+                            OutlinedTextField(newTask, { newTask = it },
+                                placeholder = { Text("Новая задача...", color = Color(0xFF506070)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color(0xFF00E5FF),
+                                    unfocusedBorderColor = Color(0xFF253550),
+                                    textColor = Color.White))
+                            Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(newTime, { newTime = it },
+                                    placeholder = { Text("14:30 (напоминание)", color = Color(0xFF506070)) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Color(0xFF00E5FF),
+                                        unfocusedBorderColor = Color(0xFF253550),
+                                        textColor = Color.White))
+                                Spacer(Modifier.width(10.dp))
+                                Button(onClick = {
+                                    if (newTask.isNotBlank()) {
+                                        TaskStorage.add(ctx, newTask.trim(), newTime.trim())
+                                        if (newTime.isNotBlank()) {
+                                            val maxId = tasks.value.maxOfOrNull { it.id } ?: 1
+                                            setAlarm(ctx, maxId, newTask.trim(), newTime.trim())
+                                        }
+                                        tasks.value = TaskStorage.load(ctx)
+                                        newTask = ""; newTime = ""
+                                    }
+                                }, shape = RoundedCornerShape(12.dp)) {
+                                    Text("＋ Добавить")
+                                }
+                            }
+                        }
+                    }
+
+                    // Список
+                    if (tasks.value.isEmpty()) {
+                        Text("Пока пусто. Добавь первую задачу ↑",
+                            color = Color(0xFF405060), fontSize = 15.sp,
+                            modifier = Modifier.padding(30.dp))
+                    }
+
+                    tasks.value.forEach { task ->
+                        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            colors = CardDefaults.cardColors(
+                                if (task.isDone) Color(0xFF0D1520) else Color(0xFF111B2E)),
+                            shape = RoundedCornerShape(14.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+
+                                Checkbox(task.isDone, onCheckedChange = {
+                                    TaskStorage.toggle(ctx, task.id)
+                                    tasks.value = TaskStorage.load(ctx)
+                                }, colors = CheckboxDefaults.colors(
+                                    checkedColor = Color(0xFF00E5FF)))
+
+                                Column(Modifier.weight(1f)) {
+                                    Text(task.text,
+                                        color = if (task.isDone) Color(0xFF405060) else Color.White,
+                                        fontSize = 16.sp,
+                                        textDecoration = if (task.isDone)
+                                            androidx.compose.ui.text.style.TextDecoration.LineThrough
+                                        else null)
+                                    if (task.time.isNotBlank()) {
+                                        Text("⏰ ${task.time}",
+                                            color = Color(0xFFFFB74D), fontSize = 13.sp)
+                                    }
+                                }
+
+                                IconButton(onClick = {
+                                    cancelAlarm(ctx, task.id)
+                                    TaskStorage.remove(ctx, task.id)
+                                    tasks.value = TaskStorage.load(ctx)
+                                }) {
+                                    Text("🗑", fontSize = 18.sp)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(100.dp))
+                }
+            } else {
+                // ═══════ НАСТРОЙКИ ═══════
+                SettingsScreen(ctx) {
+                    tasks.value = TaskStorage.load(ctx)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(ctx: Context, onUpdate: () -> Unit) {
+    val bgType = remember { mutableStateOf(SettingsStorage.getBgType(ctx)) }
+    val blur = remember { mutableStateOf(SettingsStorage.getBlur(ctx)) }
+    val darken = remember { mutableStateOf(SettingsStorage.getDarken(ctx)) }
+    val textSize = remember { mutableStateOf(SettingsStorage.getTextSize(ctx)) }
+    val showDone = remember { mutableStateOf(SettingsStorage.getShowDone(ctx)) }
+    val textColor = remember { mutableStateOf(SettingsStorage.getTextColor(ctx)) }
+    var wallpaperMsg by remember { mutableStateOf("") }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+
+        // ── Кнопка установки обоев ──
+        Button(onClick = {
+            try {
+                val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+                    .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                        ComponentName(ctx, OceanWallpaperService::class.java))
+                ctx.startActivity(intent)
+                wallpaperMsg = "Выбери Do it Day из списка обоев"
+            } catch (e: Exception) {
+                val intent = Intent(WallpaperManager.ACTION_SET_WALLPAPER)
+                ctx.startActivity(intent)
+                wallpaperMsg = "Выбери живые обои → Do it Day"
+            }
+        }, modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(Color(0xFF0088CC))) {
+            Text("🏠  Установить обои с задачами", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        }
+
+        if (wallpaperMsg.isNotEmpty()) {
+            Text(wallpaperMsg, color = Color(0xFFFFB74D), fontSize = 13.sp,
+                modifier = Modifier.padding(top = 6.dp))
+        }
+
+        Spacer(Modifier.height(20.dp))
+
+        // ── Фон ──
+        Text("🎨  Тип фона", color = Color(0xFF00E5FF), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                SettingsStorage.BgType.LIVE_OCEAN to "🌊\nОкеан",
+                SettingsStorage.BgType.NATURE to "🏔\nПрирода",
+                SettingsStorage.BgType.ABSTRACT to "🎨\nАбстракция"
+            ).forEach { (type, label) ->
+                val sel = bgType.value == type
+                Card(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                    .background(if (sel) Color(0xFF005577) else Color(0xFF111B2E))
+                    .clickable {
+                        bgType.value = type
+                        SettingsStorage.setBgType(ctx, type)
+                    },
+                    colors = CardDefaults.cardColors(
+                        if (sel) Color(0xFF004466) else Color(0xFF111B2E)),
+                    shape = RoundedCornerShape(14.dp)) {
+                    Text(label, fontSize = 15.sp,
+                        color = if (sel) Color.White else Color(0xFF8090A0),
+                        modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+
+        // ── Ползунки ──
+        Text("⚙️  Прозрачность и видимость", color = Color(0xFF00E5FF),
+            fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+
+        SliderSetting("Затемнение фона", darken.value, 0f, 0.8f) {
+            darken.value = it; SettingsStorage.setDarken(ctx, it)
+        }
+        SliderSetting("Размер текста", textSize.value, 0.6f, 1.6f) {
+            textSize.value = it; SettingsStorage.setTextSize(ctx, it)
+        }
+
+        // Показать выполненные
+        Row(verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Checkbox(showDone.value, onCheckedChange = {
+                showDone.value = it; SettingsStorage.setShowDone(ctx, it)
+            }, colors = CheckboxDefaults.colors(checkedColor = Color(0xFF00E5FF)))
+            Text("Показывать выполненные задачи", color = Color.White, fontSize = 15.sp)
+        }
+
+        // Цвет текста
+        Text("Цвет текста:", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("WHITE" to "⚪ Белый", "YELLOW" to "🟡 Жёлтый", "CYAN" to "🔵 Голубой")
+                .forEach { (c, label) ->
+                    val sel = textColor.value == c
+                    OutlinedButton(onClick = {
+                        textColor.value = c; SettingsStorage.setTextColor(ctx, c)
+                    }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (sel) Color(0xFF00E5FF) else Color(0xFF8090A0))) {
+                        Text(label, fontSize = 13.sp)
+                    }
+                }
+        }
+
+        Spacer(Modifier.height(24.dp))
+
+        // ── Разрешения HONOR ──
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(Color(0xFF2A1520)),
+            shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("⚠️  Важно для HONOR X9d", color = Color(0xFFFF6B6B),
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                listOf(
+                    "1. Настройки → Приложения → Do it Day → Батарея → Не ограничивать",
+                    "2. Автозапуск → Включить",
+                    "3. Уведомления → Разрешить",
+                    "4. Напоминания и будильники → Разрешить"
+                ).forEach {
+                    Text(it, color = Color(0xFFCC8080), fontSize = 13.sp, lineHeight = 20.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = {
+                    ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:${ctx.packageName}")))
+                }, shape = RoundedCornerShape(10.dp)) {
+                    Text("Открыть настройки приложения")
+                }
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
+
+        // ── Уведомление ──
+        if (Build.VERSION.SDK_INT >= 33) {
+            val perm = androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx, android.Manifest.permission.POST_NOTIFICATIONS)
+            if (perm != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Button(onClick = {
+                    (ctx as ComponentActivity).requestPermissions(
+                        arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100)
+                }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(Color(0xFF8B0000))) {
+                    Text("🔔 Разрешить уведомления для напоминаний")
+                }
+            }
+        }
+
+        Spacer(Modifier.height(40.dp))
+    }
+}
+
+@Composable
+fun SliderSetting(label: String, value: Float, min: Float, max: Float,
+                  onChange: (Float) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text("$label: ${(value * 100).toInt()}%",
+            color = Color(0xFFB0C0D0), fontSize = 14.sp)
+        Slider(value, onValueChange = onChange,
+            valueRange = min..max,
+            colors = SliderDefaults.colors(
+                thumbColor = Color(0xFF00E5FF),
+                activeTrackColor = Color(0xFF0088CC)))
+    }
+}
