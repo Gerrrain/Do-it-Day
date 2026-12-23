@@ -1,0 +1,52 @@
+package com.doitday
+
+import android.content.Context
+
+object SettingsStorage {
+
+    enum class BgType { ABSTRACT, NATURE, LIVE_OCEAN }
+    enum class Theme { DARK, LIGHT, OCEAN }
+
+    fun getBgType(ctx: Context): BgType {
+        val s = ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).getString("bgtype", "LIVE_OCEAN")!!
+        return BgType.valueOf(s)
+    }
+    fun setBgType(ctx: Context, v: BgType) {
+        ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).edit().putString("bgtype", v.name).apply()
+    }
+
+    fun getBlur(ctx: Context): Float {
+        return ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).getFloat("blur", 12f)
+    }
+    fun setBlur(ctx: Context, v: Float) {
+        ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).edit().putFloat("blur", v).apply()
+    }
+
+    fun getDarken(ctx: Context): Float { // 0..1 — насколько затемнять фон
+        return ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).getFloat("darken", 0.3f)
+    }
+    fun setDarken(ctx: Context, v: Float) {
+        ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).edit().putFloat("darken", v).apply()
+    }
+
+    fun getTextSize(ctx: Context): Float {
+        return ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).getFloat("textsize", 1.0f)
+    }
+    fun setTextSize(ctx: Context, v: Float) {
+        ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).edit().putFloat("textsize", v).apply()
+    }
+
+    fun getShowDone(ctx: Context): Boolean {
+        return ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).getBoolean("showdone", false)
+    }
+    fun setShowDone(ctx: Context, v: Boolean) {
+        ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).edit().putBoolean("showdone", v).apply()
+    }
+
+    fun getTextColor(ctx: Context): String {
+        return ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).getString("textcolor", "WHITE")!!
+    }
+    fun setTextColor(ctx: Context, v: String) {
+        ctx.getSharedPreferences("doitday", Context.MODE_PRIVATE).edit().putString("textcolor", v).apply()
+    }
+}
